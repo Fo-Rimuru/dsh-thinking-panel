@@ -782,14 +782,25 @@ function makeProcessGroupDom({ hidden }) {
   root.querySelector = (sel) => (sel === 'button[aria-controls]' ? head : null);
   const body = makeFakeElement();
   if (hidden) body.setAttribute('hidden', 'until-found');
-  body.closest = (sel) => (sel === '[data-step-process]' ? root : null);
+  // 兼容两代 DOM 契约：0.2.0-rc.2 用 data-step-*，0.2.1-rc.2 改成 data-turn-*
+  const isRootSel = (sel) => sel === '[data-step-process],[data-turn-process]';
+  const isBodySel = (sel) => sel === '[data-step-process-body],[data-turn-process-hidden]';
+  body.closest = (sel) => (isRootSel(sel) ? root : null);
   const panel = makeFakeElement();
-  panel.closest = (sel) => (sel === '[data-step-process-body]' ? body : null);
+  panel.closest = (sel) => (isBodySel(sel) ? body : null);
   return { panel, body, root, head, clicks: () => head.clicks };
 }
 
 check('自动展开走官方 beforematch 揭示通道（不直接动 DOM）',
   /dispatchEvent\(new Event\('beforematch'\)\)/.test(clientSrc));
+
+/* 回归：DSH **0.2.1-rc.2 把过程组的 DOM 契约整体改名了** ——
+ *   data-step-process-body → data-turn-process-hidden、data-step-process → data-turn-process。
+ * 两代选择器必须同时保留，否则升级 DSH 后「自动展开」会**静默失效**（面板照常渲染，只是不再自动展开）。 */
+check('过程组选择器同时兼容新旧两代 DOM 契约',
+  /'\[data-step-process-body\],\[data-turn-process-hidden\]'/.test(clientSrc)
+  && /'\[data-step-process\],\[data-turn-process\]'/.test(clientSrc)
+  && /isProcessBodyCollapsed/.test(clientSrc));
 
 const settingsFlat = flatten(render(settingsReg.component()));
 const switches = settingsFlat.filter((n) => n.type === 'switch');

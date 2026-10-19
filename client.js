@@ -494,15 +494,30 @@ window.__ModuleLoader__.load({
      *
      * @returns 是否已派出揭示事件（false = 当前不需要展开，或环境不支持）。
      */
+    /* DSH **0.2.1-rc.2 把过程组的 DOM 契约整体改名了**（对照 0.2.0-rc.2）：
+     *   data-step-process-body   → data-turn-process-hidden（属性本身就是「折叠」标记）
+     *   data-step-process        → data-turn-process
+     *   data-chat-following-tail → data-follow-end（本插件未使用）
+     *   data-conversation-scroll 保持不变
+     * 两套选择器都保留，这样新旧 DSH 都能用。 */
+    const PROCESS_BODY_SELECTOR = '[data-step-process-body],[data-turn-process-hidden]';
+    const PROCESS_ROOT_SELECTOR = '[data-step-process],[data-turn-process]';
+
+    /** 这个「过程组体」当前是不是折叠的。新旧 DSH 的折叠标记不同，两个都认。 */
+    function isProcessBodyCollapsed(body) {
+      if (body === null || body === undefined || typeof body.hasAttribute !== 'function') return false;
+      return body.hasAttribute('hidden') || body.hasAttribute('data-turn-process-hidden');
+    }
+
     function revealProcessGroup(el) {
       if (el === null || el === undefined || typeof el.closest !== 'function') return false;
       let body = null;
       try {
-        body = el.closest('[data-step-process-body]');
+        body = el.closest(PROCESS_BODY_SELECTOR);
         if (body === null || typeof body.hasAttribute !== 'function') return false;
-        if (!body.hasAttribute('hidden')) return false;               // 组本来就是展开的
+        if (!isProcessBodyCollapsed(body)) return false;               // 组本来就是展开的
       } catch { return false; }
-      const root = typeof body.closest === 'function' ? body.closest('[data-step-process]') : null;
+      const root = typeof body.closest === 'function' ? body.closest(PROCESS_ROOT_SELECTOR) : null;
 
       let dispatched = false;
       try {
@@ -514,7 +529,7 @@ window.__ModuleLoader__.load({
 
       const fallback = () => {
         try {
-          if (!body.hasAttribute('hidden')) return;                   // 官方通道已经生效
+          if (!isProcessBodyCollapsed(body)) return;                   // 官方通道已经生效
           const head = root === null ? null : root.querySelector('button[aria-controls]');
           if (head === null || typeof head.click !== 'function') return;
           const prev = typeof document !== 'undefined' && document !== null ? document.activeElement : null;
@@ -798,14 +813,14 @@ window.__ModuleLoader__.load({
           timer = 0;
           if (revealed.current) return;
           const body = typeof rootRef.current?.closest === 'function'
-            ? rootRef.current.closest('[data-step-process-body]')
+            ? rootRef.current.closest(PROCESS_BODY_SELECTOR)
             : null;
           /* 「组现在还展开着」有两种含义，得分开对待：
            *  ① 本来就展开且不会折叠（详细 / 完全展开模式）→ 重试满就**安静退出，不记 miss**
            *    （否则自检显示「自动展开 0 / 1」，用户以为坏了 —— 审查发现）；
            *  ② 官方还没给它打 hidden（layout effect 晚一帧）→ **必须继续重试**，这正是当初要修的场景。 */
           if (body === null || typeof body.hasAttribute !== 'function') return;
-          if (!body.hasAttribute('hidden')) {
+          if (!isProcessBodyCollapsed(body)) {
             if (++tries >= 8) return;                 // ① 安静放弃
           } else if (revealProcessGroup(rootRef.current)) {
             revealed.current = true;

@@ -489,6 +489,117 @@ const baseProps = (over = {}) => ({
   check('reasoning 非尾部时不再显示「深度思考中」', !JSON.stringify(head?.children ?? '').includes('深度思考中'));
 }
 
+// (a3) DSH 0.2.1-rc.5：思考文本的 `<signature>` 剥离
+/* 官方实现在 dsh-client-ui-chat/lib/client.js 的 reasoningText()（rc.5 第 6113 行）：
+ *   · 不以 "<" 开头 → 原样
+ *   · 是 "<signature>" 的**未吐完前缀**（流式中）→ 隐藏（""）
+ *   · "<" 开头但不是签名（如 "<div>"）→ 原样
+ *   · 找不到闭合标签 → 隐藏（""）
+ *   · 闭合后吞掉连续 \n / \r\n，返回余下正文
+ * 这里走真实渲染路径断言，确保插件真的用上了剥离后的文本，而不只是「函数存在」。 */
+{
+  /** 渲染单个 reasoning 块，返回扁平的组件节点。 */
+  const renderReasoning = (text, node = {}) => flatten(render(React.createElement(nodeReg.component, baseProps({
+    node: {
+      key: 'sig-case',
+      data: {
+        status: 'ok', turn: 9, step: 1,
+        blocks: [{ kind: 'reasoning', text }],
+      },
+      location: { kind: 'step', turn: { status: 'open' } },
+      ...node,
+    },
+  }))));
+  /** 思考面板里那段 Markdown 拿到的文本。 */
+  const panelText = (nodes) => nodes.find((n) => n.type === 'markdown' && n.props?.variant === 'compact')?.props?.text;
+
+  const shown = [
+    ['普通文本原样', '第一步：确认官方实现。', '第一步：确认官方实现。'],
+    ['签名后接空行正文', '<signature>abc</signature>\n\n正文', '正文'],
+    ['签名后接单换行正文', '<signature>abc</signature>\n正文', '正文'],
+    ['签名后用 CRLF 换行', '<signature>abc</signature>\r\n\r\n正文', '正文'],
+    ['尖括号但不是签名 → 原样', '<div>hi</div>', '<div>hi</div>'],
+    ['空串 → 空串', '', ''],
+  ];
+  for (const [name, input, expected] of shown) {
+    const md = renderReasoning(input).filter((n) => n.type === 'markdown');
+    check(`签名剥离：${name}`, panelText(md) === expected, `got ${JSON.stringify(panelText(md))}`);
+    check(`签名剥离：${name}（面板里不残留 signature 标签）`,
+      !JSON.stringify(md).includes('<signature>'));
+  }
+
+  const hidden = [
+    ['纯签名（闭合）', '<signature>abc</signature>'],
+    ['未闭合签名', '<signature>abc'],
+    ['流式中未吐完的前缀', '<sig'],
+    ['恰好只有开头标签', '<signature>'],
+    ['仅一个左尖括号', '<'],
+  ];
+  for (const [name, input] of hidden) {
+    const nodes = renderReasoning(input);
+    check(`签名剥离：${name} → 整块跳过（无空面板）`,
+      !nodes.some((n) => n.props?.className === 'dst-think'), JSON.stringify(nodes.map((n) => n.type)));
+    check(`签名剥离：${name} → 不输出任何签名文本`, !JSON.stringify(nodes).includes('<signature>'));
+  }
+
+  // 一个 step 里多块 reasoning：只跳过纯签名的那块，其余照常渲染（与官方整行隐藏不同）。
+  const multi = flatten(render(React.createElement(nodeReg.component, baseProps({
+    node: {
+      key: 'sig-multi',
+      data: {
+        status: 'ok', turn: 9, step: 2,
+        blocks: [
+          { kind: 'reasoning', text: '<signature>a</signature>' },
+          { kind: 'reasoning', text: '<signature>b</signature>\n\n真正的推理' },
+          { kind: 'text', text: '最终回答' },
+        ],
+      },
+      location: { kind: 'step', turn: { status: 'open' } },
+    },
+  }))));
+  const panels = multi.filter((n) => n.props?.className === 'dst-think');
+  check('多 reasoning 块：只跳过纯签名的那块', panels.length === 1, `panels=${panels.length}`);
+  check('多 reasoning 块：保留有正文的块',
+    panelText(multi) === '真正的推理', JSON.stringify(panelText(multi)));
+  check('多 reasoning 块：不渲染空标题',
+    multi.filter((n) => n.props?.className === 'dst-think-head').length === 1);
+
+  // 纯签名块不参与「流式尾部」判定：它后面的隐藏块不能把上一块误判成「已想完」。
+  const tail = flatten(render(React.createElement(nodeReg.component, baseProps({
+    node: {
+      key: 'sig-tail',
+      data: {
+        status: 'running', turn: 9, step: 3,
+        blocks: [
+          { kind: 'reasoning', text: '仍在思考' },
+          { kind: 'reasoning', text: '<signature>sig</signature>' },
+        ],
+      },
+      location: { kind: 'step', turn: { status: 'open' } },
+    },
+  }))));
+  const tailHead = tail.find((n) => n.props?.className === 'dst-think-head');
+  check('隐藏的签名块不把上一块误判成「已想完」',
+    JSON.stringify(tailHead?.children ?? '').includes('深度思考中'));
+}
+
+// (a4) 静态回归：剥离函数必须与出厂 reasoningText 逐字同语义
+{
+  check('存在 reasoningText 工具函数', /function reasoningText\(text\) \{/.test(clientSrc));
+  check('reasoningText：不以 "<" 开头原样返回', /if \(text\[0\] !== "<"\) return text;/.test(clientSrc));
+  check('reasoningText：未吐完的 "<signature>" 前缀隐藏', /if \(opening\.startsWith\(text\)\) return "";/.test(clientSrc));
+  check('reasoningText：从第 11 字符起找闭合标签', /text\.indexOf\("<\/signature>", 11\)/.test(clientSrc));
+  check('reasoningText：闭合标签占 12 字符', /let start = end \+ 12;/.test(clientSrc));
+  check('reasoningText：只吞 \\n 或 \\r\\n 换行',
+    /text\[start\] === "\\n"/.test(clientSrc)
+    && /text\[start\] === "\\r" && text\[start \+ 1\] === "\\n"/.test(clientSrc));
+  check('纯签名块隐藏判据与出厂一致（text !== raw && trim() === ""）',
+    /text !== raw && text\.trim\(\) === ""/.test(clientSrc));
+  check('两处 reasoning 渲染都走剥离后的文本（面板 + 降级路径）',
+    /const text = visibleReasoningText\(block\.text\);\n          if \(text === null\) continue;/.test(clientSrc)
+    && /const text = visibleReasoningText\(b\.text\);/.test(clientSrc));
+}
+
 // (b) groupPart = 'reasoning'：只留 reasoning
 {
   const nodes = flatten(render(React.createElement(nodeReg.component, baseProps({ groupPart: 'reasoning' }))));
@@ -667,6 +778,24 @@ const baseProps = (over = {}) => ({
   try { nodes2 = flatten(render(React.createElement(nodeReg2.c, baseProps()))); } catch (e) { threw2 = e; }
   check('primitives 缺失时渲染不抛错', threw2 === null, String(threw2));
   check('primitives 缺失时降级为纯文本思考', nodes2.some((n) => n.props?.className === 'dst-plain-reasoning'));
+  // 降级路径也接同一套剥离：纯签名块整块跳过，有正文的块不能露出标签。
+  const plainNode = (key, text) => baseProps({
+    node: {
+      key,
+      data: { status: 'ok', turn: 9, step: 4, blocks: [{ kind: 'reasoning', text }] },
+      location: { kind: 'step', turn: { status: 'open' } },
+    },
+  });
+  let plainSigOnly = [];
+  try { plainSigOnly = flatten(render(React.createElement(nodeReg2.c, plainNode('sig-plain', '<signature>abc</signature>')))); } catch { /* 交给下一项断言 */ }
+  check('降级路径：纯签名块整块跳过',
+    !plainSigOnly.some((n) => n.props?.className === 'dst-plain-reasoning')
+    && !JSON.stringify(plainSigOnly).includes('<signature>'));
+  let plainSigText = [];
+  try { plainSigText = flatten(render(React.createElement(nodeReg2.c, plainNode('sig-plain2', '<signature>abc</signature>\n\n降级正文')))); } catch { /* 交给下一项断言 */ }
+  check('降级路径：签名剥离后渲染正文',
+    JSON.stringify(plainSigText).includes('降级正文')
+    && !JSON.stringify(plainSigText).includes('<signature>'));
   primitivesAvailable = true;
 }
 

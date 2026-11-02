@@ -275,6 +275,12 @@ file (`$DSH_HOME/plugin-data/dsh-thinking-panel/settings.json`) wins.
   blocks, merging consecutive images, `fileMentions`, empty blocks → `null`, the
   `data-turn-process-inline` + `hidden="until-found"` + `beforematch` searchable-collapse contract,
   and the complete `markdownLabels` shape.
+- **`<signature>` stripping (0.2.4)** mirrors DSH `0.2.1-rc.5`: the shipped `ReasoningRow` runs
+  `reasoningText()` over the raw reasoning before rendering, and since this plugin shadows
+  `assistant-step` it never got that preprocessing. `client.js` now carries a verbatim copy of the
+  semantics (no import from the bundled `dsh-client-ui-chat`): the `<signature>…</signature>` prefix
+  is removed, a pure-signature block is skipped entirely (that block only — never the whole step),
+  and text without the prefix is returned unchanged, so rc.1–rc.4 render exactly as in 0.2.3.
 
 **The full write-up — including the controlled A/B tables, the two failed approaches, the 5-line
 rationale and every measured caveat — is in the Chinese README: [README.md](README.md).**
@@ -285,6 +291,11 @@ It is the authoritative document; this English file is a summary.
 DSH validates a plugin's `peerDependencies` and **refuses to install (rolling back) when they do not
 match**. Only `@deepseek-ai/dsh` and `@deepseek-ai/dsh-*` are checked, using
 `semver.satisfies(runtimeVersion, range, { includePrerelease: true })`.
+
+The declared range is `>=0.2.0-rc.1`; 0.2.4 was verified on **0.2.1-rc.5** (0.2.3 was verified on
+0.2.0-rc.2). It stays backwards compatible with 0.2.0-rc.1 … 0.2.1-rc.4 — their models emit no
+`<signature>` prefix, so stripping is a no-op. 0.2.4 also declares `engines.dsh`
+(`>=0.2.0-rc.1 <0.3.0-0`) as informational metadata; the gate still reads only `peerDependencies`.
 
 1. **Version range too old?** Grant an exact-version exemption:
    `& $dsh plugin allow-version`, then re-enable or restart DSH.
@@ -301,7 +312,7 @@ match**. Only `@deepseek-ai/dsh` and `@deepseek-ai/dsh-*` are checked, using
 - **Bugs and feature requests**: [open an issue](https://github.com/Fo-Rimuru/dsh-thinking-panel/issues).
   The bug template asks for your DSH version, console output and a few self-checks — those save
   several rounds of back-and-forth.
-- **Pull requests** are welcome. Please run `node tools/verify.mjs` first and keep all 218 checks green (238 with a DSH source copy).
+- **Pull requests** are welcome. Please run `node tools/verify.mjs` first and keep all 255 checks green (275 with a DSH source copy).
 - **Planned but not built yet**: see [`docs/ROADMAP.md`](docs/ROADMAP.md) (0.2.0: injection toggle,
   auto-update toggle, one-click rollback entry, settings entry moved into the Plugins page).
 - Please skim [Known limitations](#known-limitations) before filing — things like "language following
@@ -311,8 +322,8 @@ match**. Only `@deepseek-ai/dsh` and `@deepseek-ai/dsh-*` are checked, using
 
 ```powershell
 node tools/verify.mjs
-#   without DSH source → 218 passed, 0 failed, 23 skipped
-#   with DSH source    → 238 passed, 0 failed, 3 skipped
+#   without DSH source → 255 passed, 0 failed, 23 skipped
+#   with DSH source    → 275 passed, 0 failed, 3 skipped
 ```
 
 The 23 skipped ones cross-check the plugin against DSH's shipped source; supply an unpacked copy via

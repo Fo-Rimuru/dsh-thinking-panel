@@ -329,9 +329,16 @@ ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
 | Markdown 装饰 | 完整 `markdownLabels` 形状（`code.{copyLabel,copiedLabel,toolbarLabels}` + `footnotes`） |
 | 错误兜底 | ErrorBoundary → 纯文本兜底，**绝不整行空白** |
 | 降级 | `ui-primitives` 取不到时纯文本渲染，不抛错 |
+| `<signature>` 剥离 | **0.2.4**：与 DSH `0.2.1-rc.5` 出厂的 `reasoningText()` 同语义；`<signature>…</signature>` 前缀剥掉，纯签名块整块跳过 |
 
 > ⚠️ 槽目录里「重复 key 会替换占位者」的说法**不完整**：运行时实际要求换一个优先级，
 > 且**数值最低者渲染**。同 key 同 priority 会直接抛错。详见维护清单第一节。
+
+> **0.2.4 起**，思考文本在进入上述任何渲染路径前先过一遍 `reasoningText()`（逐字照抄 rc.5
+> `@deepseek-ai/dsh-client-ui-chat` 的实现，不 import 打包产物）：`<signature>…</signature>`
+> 前缀被剥掉，未闭合的流式前缀与纯签名块不渲染。这是 `0.2.1-rc.5` 新增的模型输出格式；
+> rc.1~rc.4 不输出签名，函数原样返回，显示与 0.2.3 完全一致。纯签名的 reasoning 块只跳过**该块**，
+> 同一步里其它块照常渲染（官方是整行 `return null`，这里自绘的是整条 assistant-step，不能整行丢）。
 
 ### 动机：出厂折叠态是「结构性单行」
 
@@ -444,7 +451,9 @@ DSH 在安装插件时会校验插件的 `peerDependencies`，不匹配会**拒�
 | ⚠️ 易踩的坑 | **必须带 prerelease 标记**：`^0.2.0-rc.1` 匹配 `0.2.0-rc.2`（✓），而 `^0.2.0` **不匹配**（✗）—— node-semver 的 prerelease 规则 |
 | 不匹配时 | 提示用 `dsh plugin allow-version`（或插件管理器）授予**精确版本豁免**后重试 |
 
-本插件声明 `@deepseek-ai/dsh-*: ^0.2.0-rc.1`，在 `0.2.0-rc.2` 上判定通过。
+本插件声明 `@deepseek-ai/dsh-*: >=0.2.0-rc.1`，在 `0.2.0-rc.2` 与 `0.2.1-rc.5` 上均判定通过。
+0.2.4 起额外声明 `engines.dsh: ">=0.2.0-rc.1 <0.3.0-0"` 作为说明性元数据；闸门判定仍只看
+`peerDependencies`，`engines` 不参与。**0.2.4 向下兼容 rc.1~rc.4**（不含签名前缀的文本原样返回）。
 
 ---
 
@@ -487,8 +496,8 @@ DSH 升级后最常见的是**被兼容性闸门拦下**（见上一节的 `peer
 
 - **遇到问题 / 想要新功能**：[开一个 Issue](https://github.com/Fo-Rimuru/dsh-thinking-panel/issues)
   —— Bug 模板会引导你填 DSH 版本、控制台输出和几条自查项，这几项能省掉好几轮来回
-- **Pull Request**：欢迎。改完请先跑 `node tools/verify.mjs`（见下），确保 218 项通过
-  （准备了出厂源码副本则是 238 项）
+- **Pull Request**：欢迎。改完请先跑 `node tools/verify.mjs`（见下），确保 255 项通过
+  （准备了出厂源码副本则是 275 项）
 - **提问也是 Issue**：选 Bug 模板即可，问题可搜索、可追溯，别人遇到同样情况能直接搜到
 - **已排期但还没做的改动**：见 [`docs/ROADMAP.md`](docs/ROADMAP.md)（0.2.0 待办：注入开关、
   自动更新开关、一键回退入口、设置入口移到「插件」页）
@@ -499,13 +508,14 @@ DSH 升级后最常见的是**被兼容性闸门拦下**（见上一节的 `peer
 ## 自检
 
 ```powershell
-# 238 项契约自检：Host 半部的 PromptSection 契约与四种 mode；Client 半部的模块注册、
+# 275 项契约自检：Host 半部的 PromptSection 契约与四种 mode；Client 半部的模块注册、
 # locale、三个 slot 条目、<style> 内容；并真实渲染 assistant-step 组件树
 # （分组过滤 / tool-call / 图片合并 / 错误边界 / 滚动跟随 / 空 blocks / 官方 Switch /
-#   自动展开过程组：beforematch 通道、焦点兜底、已结束轮次不插手、开关默认打开）
+#   自动展开过程组：beforematch 通道、焦点兜底、已结束轮次不插手、开关默认打开 /
+#   0.2.1-rc.5 的 <signature> 思考链剥离：流式前缀、未闭合、CRLF、纯签名整块跳过）
 node tools\verify.mjs
-#   无出厂源码时 → 218 passed, 0 failed, 23 skipped
-#   有出厂源码时 → 238 passed, 0 failed, 3 skipped
+#   无出厂源码时 → 255 passed, 0 failed, 23 skipped
+#   有出厂源码时 → 275 passed, 0 failed, 3 skipped
 ```
 
 其中 23 项是「回查 DSH 出厂源码」的交叉比对，需要你自己准备一份解包副本才会执行：

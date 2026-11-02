@@ -612,6 +612,41 @@ window.__ModuleLoader__.load({
       try { return String(value); } catch { return ''; }
     }
 
+    /**
+     * DSH 0.2.1-rc.5 起，思考文本可能以 `<signature>…</signature>` 签名块开头。
+     * 出厂 ReasoningRow 在渲染前会把它整段剥掉；本插件遮蔽了官方节点、自绘思考面板，
+     * 所以必须自己再实现一份（官方函数在打包产物里，不导出，不能 import）。
+     *
+     * ⚠️ 语义必须与 `dsh-client-ui-chat/lib/client.js` 的 `reasoningText` **逐字一致**：
+     * 任何「更宽松 / 更严格」的变体都会在 DSH 下次调整签名格式时再次脱节。
+     */
+    function reasoningText(text) {
+      if (text[0] !== "<") return text;
+      const opening = "<signature>";
+      if (opening.startsWith(text)) return "";
+      if (!text.startsWith(opening)) return text;
+      const end = text.indexOf("</signature>", 11);
+      if (end === -1) return "";
+      let start = end + 12;
+      while (start < text.length) {
+        if (text[start] === "\n") start++;
+        else if (text[start] === "\r" && text[start + 1] === "\n") start += 2;
+        else break;
+      }
+      return text.slice(start);
+    }
+
+    /**
+     * reasoning 块用于渲染的文本；「纯签名」返回 null（整块跳过，别留空面板）。
+     * 隐藏判据照抄出厂 ReasoningRow：`text !== rawText && text.trim() === ""`
+     * —— 不含签名的空串仍按原行为渲染（只是没有内容），不要顺手改掉。
+     */
+    function visibleReasoningText(value) {
+      const raw = asText(value);
+      const text = reasoningText(raw);
+      return text !== raw && text.trim() === "" ? null : text;
+    }
+
     /** 未知块的兜底序列化：循环引用 / BigInt 会让 JSON.stringify 抛错，
      *  而抛在错误边界内部没人接 —— 整条消息会被降级成纯文本。 */
     function safeStringify(value) {
@@ -647,7 +682,10 @@ window.__ModuleLoader__.load({
         const b = list[i];
         if (b === undefined || b === null) continue;
         if (b.kind === 'reasoning') {
-          out.push(h('div', { className: 'dst-plain-reasoning', key: i }, asText(b.text)));
+          /* 与出厂一致：纯签名块剥离后为空 → 整块跳过（降级路径也不能露出标签）。 */
+          const text = visibleReasoningText(b.text);
+          if (text === null) continue;
+          out.push(h('div', { className: 'dst-plain-reasoning', key: i }, text));
         } else if (b.kind === 'text') {
           out.push(h('div', { className: 'dst-plain', key: i }, asText(b.text)));
         }
@@ -1118,15 +1156,24 @@ window.__ModuleLoader__.load({
         }
 
         if (block.kind === 'reasoning') {
+          /* DSH 0.2.1-rc.5：先剥掉 `<signature>…</signature>` 前缀。
+           * 纯签名块（剥离后为空）**只跳过这一块** —— 不能用官方 ReasoningRow 的
+           * 「整行 return null」：本插件自绘的是整个 assistant-step，一个 step 里可能
+           * 还有别的 reasoning / 正文块，整行跳过会把它们一起吞掉。 */
+          const text = visibleReasoningText(block.text);
+          if (text === null) continue;
           /**
            * 是否流式尾部。⚠️ 不能用 `i === blocks.length - 1`：末块是图片时，真正的
            * reasoning 块 i < last，会被误判成「已经想完了」—— 流式期间标题就显示成
            * 「已思考」而不是「深度思考中」。正确判据是「它后面再没有正文块」。
+           * 纯签名块不渲染，因此也不该算作后面的可见块。
            */
-          const tail = !blocks.slice(i + 1).some((b) => b && (b.kind === 'text' || b.kind === 'reasoning'));
+          const tail = !blocks.slice(i + 1).some((b) => b && (
+            b.kind === 'text' || (b.kind === 'reasoning' && visibleReasoningText(b.text) !== null)
+          ));
           const panel = on
             ? h(Expandable, {
-              text: block.text,
+              text,
               running: running && tail,
               stopped: interrupted,
               seconds,
@@ -1136,7 +1183,7 @@ window.__ModuleLoader__.load({
               t: tr,
               labels,
             })
-            : h('div', { className: 'dst-plain-reasoning' }, block.text);
+            : h('div', { className: 'dst-plain-reasoning' }, text);
           // 与出厂同构：折叠态用 hidden="until-found" 保留可查找性，点击/页内查找揭示
           out.push(h(ProcessReasoning, { key: i, hidden: reasoningHidden, reveal }, panel));
           continue;

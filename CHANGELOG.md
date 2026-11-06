@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.6 — 2026-11-07
+
+**设置页不再内嵌整篇 README。**
+
+DSH 的插件详情页在没有 `meta.detail` 时会回退显示包的 README（实现见
+`@deepseek-ai/dsh-plugin-detail` 的 `readPackageDocument`：先按语言链查
+`locale/<language>.json` 的 `meta.detail`，没有再读 README）。此前 0.2.x 的
+`locale/*.json` 只声明了 `meta.title` / `meta.description`，于是整份 README
+（安装步骤、GitHub 直装、自更新、安全性说明、FAQ、许可……）被搬进了设置页。
+
+- 新增 `docs/detail.zh.md` 与 `docs/detail.en.md`：只保留一句功能说明和一句「设置即时生效」
+- `locale/zh.json`、`locale/en.json` 的 `meta.detail` 分别指向这两个文件
+- 设置页现在只显示：标题、版本、一句功能说明、以及插件自己的设置项与自检
+- README 内容不变，仍只用于 GitHub 首页
+
+验证：`node tools/verify.mjs` → 266 passed / 0 failed / 23 skipped。
+
 ## 0.2.5 — 2026-11-07
 
 **适配 DSH 0.2.2-rc.1：`fileMentions` 改由 slot inject 提供；向下兼容 0.2.1-rc.5 及更早。**

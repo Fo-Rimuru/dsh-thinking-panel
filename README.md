@@ -316,6 +316,11 @@ ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
   name: 'conversation.chat.node',
   key: 'assistant-step',
   priority: -1,          // ★ 出厂占 priority 0；运行时要求「换一个优先级，数值最低者渲染」
+  // 0.2.2-rc.1：fileMentions 从 owner props 搬到了 slot inject
+  inject: (sessionId) => ({
+    fileMentions: (owner, getFileTriggerProps) =>
+      ctx.get('chatFileMentions')?.forClosing(owner, sessionId, getFileTriggerProps),
+  }),
 }, (slotProps) => h(DeepSeekAssistantStep, { ...slotProps, pluginT: t })));
 ```
 
@@ -324,7 +329,7 @@ ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
 | 思考中预览 | **完整推理文本**铺进可滚动窗口，高度上限对齐官方观感：**5 行** |
 | 展开 | 点标题行展开完整 Markdown 推理，`useDisclosure` 跟随 Turn 重置；**自带高度受限的滚动容器与可拖动滚动条**（`BODY_MAX = min(60vh, 640px)`） |
 | 竖线 / 图标 / 配色 / 标题 / 耗时 | 自绘，全部用主题令牌，类名自带 `dst-` 前缀 |
-| 出厂行为复刻 | `groupPart` 双向过滤、`tool-call` 跳过、连续图片合并、`fileMentions`、空 blocks → null |
+| 出厂行为复刻 | `groupPart` 双向过滤、`tool-call` 跳过、连续图片合并、`fileMentions`（0.2.2-rc.1 起从 slot inject 获取，旧版仍用 owner props）、空 blocks → null |
 | 折叠锚点 | `div[data-turn-process-inline]` + `hidden="until-found"` + `beforematch` 揭示 |
 | Markdown 装饰 | 完整 `markdownLabels` 形状（`code.{copyLabel,copiedLabel,toolbarLabels}` + `footnotes`） |
 | 错误兜底 | ErrorBoundary → 纯文本兜底，**绝不整行空白** |
@@ -339,6 +344,13 @@ ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
 > 前缀被剥掉，未闭合的流式前缀与纯签名块不渲染。这是 `0.2.1-rc.5` 新增的模型输出格式；
 > rc.1~rc.4 不输出签名，函数原样返回，显示与 0.2.3 完全一致。纯签名的 reasoning 块只跳过**该块**，
 > 同一步里其它块照常渲染（官方是整行 `return null`，这里自绘的是整条 assistant-step，不能整行丢）。
+
+> **0.2.5 起**，插件的 assistant-step 注册补了 `inject`：DSH 0.2.2-rc.1 把 `fileMentions` 从
+> `ChatNodeOwnerProps` 搬到了这里。插件通过可选服务 `ctx.get('chatFileMentions')` 取
+> `forClosing(owner, sessionId, getFileTriggerProps)`；服务不存在（0.2.1-rc.5 及更早，或运行时
+> 裁剪了该服务）、`ctx.get` 不存在、`forClosing` 抛错时一律返回 `undefined` —— 组件原有守卫会让
+> 正文照常渲染、只是文件路径不可点，**不会报错、不会整行空白**。旧版仍由 ChatView 在 owner props
+> 里提供 `fileMentions`，slot 合并顺序是「owner 覆盖 inject」，因此 rc.1~rc.4 行为不变。
 
 ### 动机：出厂折叠态是「结构性单行」
 
@@ -451,9 +463,22 @@ DSH 在安装插件时会校验插件的 `peerDependencies`，不匹配会**拒�
 | ⚠️ 易踩的坑 | **必须带 prerelease 标记**：`^0.2.0-rc.1` 匹配 `0.2.0-rc.2`（✓），而 `^0.2.0` **不匹配**（✗）—— node-semver 的 prerelease 规则 |
 | 不匹配时 | 提示用 `dsh plugin allow-version`（或插件管理器）授予**精确版本豁免**后重试 |
 
-本插件声明 `@deepseek-ai/dsh-*: >=0.2.0-rc.1`，在 `0.2.0-rc.2` 与 `0.2.1-rc.5` 上均判定通过。
-0.2.4 起额外声明 `engines.dsh: ">=0.2.0-rc.1 <0.3.0-0"` 作为说明性元数据；闸门判定仍只看
-`peerDependencies`，`engines` 不参与。**0.2.4 向下兼容 rc.1~rc.4**（不含签名前缀的文本原样返回）。
+本插件声明 `@deepseek-ai/dsh-*: >=0.2.0-rc.1`，在 `0.2.0-rc.2`、`0.2.1-rc.5` 与
+`0.2.2-rc.1` 上均判定通过。0.2.4 起额外声明 `engines.dsh: ">=0.2.0-rc.1 <0.3.0-0"` 作为说明性
+元数据；闸门判定仍只看 `peerDependencies`，`engines` 不参与。**0.2.5 向下兼容 0.2.0-rc.1 ~
+0.2.1-rc.5**（`fileMentions` 的 inject 在旧版上被 owner props 覆盖，签名剥离对无前缀文本是幂等）。
+
+### 已知限制：0.2.2-rc.1 的 `foldedReplies`
+
+DSH 0.2.2-rc.1 新增「收起后显示的回复」设置 `foldedReplies`（`all` / `final`，默认 `all`），
+官方在 `AssistantNodeView` 里用 `usePresentation((policy) => policy.foldedReplies === "all")`
+决定折叠态下推理行是否隐藏。该 hook 的源是 `@deepseek-ai/dsh-client-ui-chat` 在 `apply` 内部
+创建的私有 `presentation` store，没有通过任何公开服务暴露给插件；`conversation.chat.node`
+的 owner props / 标准 props 里也不含 `usePresentation`。硬接 `ctx.configForms.get('ui-chat')`
+等于复制官方私有设置结构，DSH 一改就会静默失效，故 0.2.5 **没有硬改**，继续使用旧判断。
+
+用户可感知的影响：在 0.2.2-rc.1 上把「收起后显示的回复」保持默认 `all` 时，折叠过程组里的
+推理行仍按旧规则隐藏（与官方默认表现略有差异）。正文、文件提及、自检与设置页不受影响。
 
 ---
 

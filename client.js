@@ -1720,6 +1720,26 @@ window.__ModuleLoader__.load({
         }, (slotProps) => h(SectionBoundary, null,
           h(SettingsSection, { t: slotProps && slotProps.t ? slotProps.t : t }))));
 
+        /* 文件提及（0.2.2-rc.1 起）：
+         * `fileMentions` 从 ChatNodeOwnerProps 搬到了 slot inject，由每个注册者自己提供。
+         * 官方 assistant-step 的写法是：
+         *   inject: (sessionId) => ({
+         *     fileMentions: (owner, getFileTriggerProps) =>
+         *       ctx.get('chatFileMentions')?.forClosing(owner, sessionId, getFileTriggerProps)
+         *   })
+         * 旧版（0.2.1-rc.5 及更早）把 fileMentions 直接放在 owner props 里；slot 合并顺序是
+         * 「owner 覆盖 inject」，所以这段注入在旧版上是无害的冗余。`chatFileMentions` 在旧版
+         * 可能不存在，取不到时必须返回 undefined —— 组件里已有 `if (!fileMentions …)` 守卫，
+         * 会保持「正文照常渲染、只是文件路径不可点」的降级路径，不能因此抛错。 */
+        const fileMentionsFor = (sessionId) => (owner, getFileTriggerProps) => {
+          try {
+            const service = typeof ctx.get === 'function' ? ctx.get('chatFileMentions') : undefined;
+            return service && typeof service.forClosing === 'function'
+              ? service.forClosing(owner, sessionId, getFileTriggerProps)
+              : undefined;
+          } catch { return undefined; }
+        };
+
         // 遮蔽 assistant-step。
         // 运行时规则（实测于 DSH 0.2.0-rc.2 控制台）：
         //   keyed slot "conversation.chat.node" already has an entry for key
@@ -1732,6 +1752,7 @@ window.__ModuleLoader__.load({
               name: 'conversation.chat.node',
               key: 'assistant-step',
               priority: -1,
+              inject: (sessionId) => ({ fileMentions: fileMentionsFor(sessionId) }),
             }, (slotProps) => h(DeepSeekAssistantStep, Object.assign({}, slotProps, { pluginT: t })));
           } catch (error) {
             // 注册失败时出厂渲染器保持不动，功能不受影响，只是没有官方样式。

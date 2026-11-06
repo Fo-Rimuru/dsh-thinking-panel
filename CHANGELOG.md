@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.2.5 — 2026-11-07
+
+**适配 DSH 0.2.2-rc.1：`fileMentions` 改由 slot inject 提供；向下兼容 0.2.1-rc.5 及更早。**
+
+DSH 0.2.2-rc.1 从 `ChatNodeOwnerProps` 删除了 `fileMentions`，改由每个
+`conversation.chat.node` 注册者在 `inject` 里自行提供（官方 assistant-step 的实现是
+`ctx.get("chatFileMentions")?.forClosing(owner, sessionId, getFileTriggerProps)`）。
+插件原先只从 owner props 解构，且有 `if (!fileMentions …) return undefined` 守卫，
+所以在 0.2.2-rc.1 上**不报错、自检也正常**，只是助手正文里的文件路径静默失去可点击。
+
+- `client.js` 在遮蔽 `assistant-step` 的 `ctx.slots.register({…})` 中补 `inject`：
+  `inject: (sessionId) => ({ fileMentions: (owner, getFileTriggerProps) => … })`，
+  从可选的 `chatFileMentions` 服务取 `forClosing(owner, sessionId, getFileTriggerProps)`
+- 服务不存在、`ctx.get` 不存在（老版本 DSH）或 `forClosing` 抛错时，`fileMentions` 返回
+  `undefined`；组件原有的守卫会保持「正文照常渲染、文件路径不可点」的降级路径，不抛错
+- 旧版（0.2.1-rc.5 及更早）由 ChatView 直接把 `fileMentions` 放在 owner props 里；slot 的
+  合并顺序是「owner 覆盖 inject」，因此这段注入在旧版上只是无害冗余，行为不变
+- 未改 `foldedReplies`：0.2.2-rc.1 新增「收起后显示的回复」设置且默认值为 `all`，
+  官方用 `usePresentation` 读取；该 hook 源是 ui-chat 私有的 `presentation` store，
+  插件注册时拿不到公开通道。硬接内部 `configForms` 会引入对 0.2.2 私有设置结构的依赖，
+  故本次保持旧判断，详见 README「已知限制」
+
+验证：`node tools/verify.mjs` → 266 passed / 0 failed / 23 skipped（0.2.4 基线为
+255 passed / 0 failed / 23 skipped；新增 11 项针对 inject 契约与降级路径的断言）。
+隔离环境 DSH 0.2.2-rc.1（DSH_HOME=`rc5-home`，端口 47900）实测插件启用、自检三项正常、
+组件运行中、`/dsh-thinking-panel/update/status` 返回 200，控制台无插件相关 JS 报错。
+
 ## 0.2.4 — 2026-11-02
 
 **适配 DSH 0.2.1-rc.5 的 `<signature>` 思考链剥离。**

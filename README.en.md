@@ -272,9 +272,15 @@ file (`$DSH_HOME/plugin-data/dsh-thinking-panel/settings.json`) wins.
   with `priority: -1` (the shipped renderer registers at priority 0; **the lowest priority renders**,
   and registering at the *same* priority throws). It then re-draws the whole assistant message,
   reproducing the shipped behaviours it takes over: `groupPart` filtering, skipping `tool-call`
-  blocks, merging consecutive images, `fileMentions`, empty blocks → `null`, the
-  `data-turn-process-inline` + `hidden="until-found"` + `beforematch` searchable-collapse contract,
-  and the complete `markdownLabels` shape.
+  blocks, merging consecutive images, `fileMentions` (since 0.2.5 supplied through the slot
+  `inject` on DSH 0.2.2-rc.1+, while older releases still pass it through owner props), empty
+  blocks → `null`, the `data-turn-process-inline` + `hidden="until-found"` + `beforematch`
+  searchable-collapse contract, and the complete `markdownLabels` shape.
+- **`fileMentions` inject (0.2.5)** — DSH 0.2.2-rc.1 removed `fileMentions` from
+  `ChatNodeOwnerProps` and expects each `conversation.chat.node` registrant to provide it via
+  `inject`. The plugin now returns `ctx.get('chatFileMentions')?.forClosing(owner, sessionId,
+  getFileTriggerProps)` and degrades to `undefined` when the service, `ctx.get`, or `forClosing` is
+  unavailable, so the body still renders and only the clickable file paths are lost.
 - **`<signature>` stripping (0.2.4)** mirrors DSH `0.2.1-rc.5`: the shipped `ReasoningRow` runs
   `reasoningText()` over the raw reasoning before rendering, and since this plugin shadows
   `assistant-step` it never got that preprocessing. `client.js` now carries a verbatim copy of the
@@ -292,10 +298,18 @@ DSH validates a plugin's `peerDependencies` and **refuses to install (rolling ba
 match**. Only `@deepseek-ai/dsh` and `@deepseek-ai/dsh-*` are checked, using
 `semver.satisfies(runtimeVersion, range, { includePrerelease: true })`.
 
-The declared range is `>=0.2.0-rc.1`; 0.2.4 was verified on **0.2.1-rc.5** (0.2.3 was verified on
-0.2.0-rc.2). It stays backwards compatible with 0.2.0-rc.1 … 0.2.1-rc.4 — their models emit no
-`<signature>` prefix, so stripping is a no-op. 0.2.4 also declares `engines.dsh`
-(`>=0.2.0-rc.1 <0.3.0-0`) as informational metadata; the gate still reads only `peerDependencies`.
+The declared range is `>=0.2.0-rc.1`; 0.2.5 was verified on **0.2.2-rc.1** (0.2.4 was verified on
+0.2.1-rc.5; 0.2.3 on 0.2.0-rc.2). It stays backwards compatible with 0.2.0-rc.1 … 0.2.1-rc.5 —
+their models emit no `<signature>` prefix, so stripping is a no-op, and their ChatView still passes
+`fileMentions` through owner props (which wins over the new `inject`). 0.2.5 also declares
+`engines.dsh` (`>=0.2.0-rc.1 <0.3.0-0`) as informational metadata; the gate still reads only
+`peerDependencies`.
+
+**Known limitation (0.2.2-rc.1):** the new `foldedReplies` setting (default `all`) is read by the
+shipped renderer through `usePresentation`, whose source is a private `presentation` store created
+inside `dsh-client-ui-chat` and not exposed to plugins. 0.2.5 therefore keeps the old reasoning-row
+collapse rule instead of wiring into private settings; bodies, file mentions, self-checks and the
+settings page are unaffected.
 
 1. **Version range too old?** Grant an exact-version exemption:
    `& $dsh plugin allow-version`, then re-enable or restart DSH.

@@ -301,6 +301,13 @@ const t = (key, params) => {
   if (params) s = s.replace(/\{(\w+)\}/g, (m, n) => (n in params ? String(params[n]) : m));
   return s;
 };
+const mockFileMentions = {
+  calls: [],
+  forClosing(owner, sessionId, getFileTriggerProps) {
+    this.calls.push({ owner, sessionId, getFileTriggerProps });
+    return { resolve: () => undefined };
+  },
+};
 const mockClientCtx = {
   effect(fn, label) { clientEffects.push(label); return fn(); },
   locale: {
@@ -310,6 +317,11 @@ const mockClientCtx = {
   slots: {
     inject(key, cb) { slotInjects.push(key); return cb(); },
     register(options, component) { slotRegs.push({ options, component }); return () => {}; },
+  },
+  /* 0.2.2-rc.1：assistant-step 的 slot inject 通过运行时 ctx.get 取可选服务。 */
+  get(name) {
+    if (name === 'chatFileMentions') return mockFileMentions;
+    return undefined;
   },
 };
 
@@ -342,8 +354,52 @@ check('plugins.bundle.config 带 label thunk（跟随语言切换）',
 check('conversation.chat.node 条目 key = assistant-step', nodeReg?.options.key === 'assistant-step');
 check('conversation.chat.node 条目用更低优先级遮蔽（运行时要求 lowest renders）',
   nodeReg?.options.priority === -1, `priority=${nodeReg?.options.priority}`);
+/* 0.2.2-rc.1 把 fileMentions 从 owner props 搬到 slot inject；这里锁住注入契约与降级路径。 */
+check('conversation.chat.node 条目提供 inject（0.2.2 的 fileMentions 通道）',
+  typeof nodeReg?.options.inject === 'function');
+{
+  const face = nodeReg?.options?.inject?.('session-1') ?? {};
+  check('inject 返回 fileMentions 函数', typeof face.fileMentions === 'function');
+  const owner = { turn: { status: 'closed' }, seq: 7, openFile: () => {} };
+  const trigger = () => ({ onContextMenu: () => {} });
+  mockFileMentions.calls.length = 0;
+  const got = face.fileMentions?.(owner, trigger);
+  const call = mockFileMentions.calls[0];
+  check('fileMentions 从 chatFileMentions.forClosing 取',
+    call?.owner === owner && call?.sessionId === 'session-1' && call?.getFileTriggerProps === trigger,
+    JSON.stringify({ owner: !!call?.owner, sessionId: call?.sessionId, trigger: call?.getFileTriggerProps === trigger }));
+  check('fileMentions 返回服务结果', !!got && typeof got.resolve === 'function');
+  check('fileMentions 服务缺失时安全返回 undefined', (() => {
+    const saved = mockClientCtx.get;
+    mockClientCtx.get = () => undefined;
+    try { return face.fileMentions?.(owner) === undefined; } finally { mockClientCtx.get = saved; }
+  })());
+  check('fileMentions 服务抛错时安全返回 undefined', (() => {
+    const saved = mockClientCtx.get;
+    mockClientCtx.get = () => { throw new Error('service unavailable'); };
+    try { return face.fileMentions?.(owner) === undefined; } finally { mockClientCtx.get = saved; }
+  })());
+}
+/* 更老版本的 DSH 没有 ctx.get：inject 仍要可调用，且只返回 undefined（组件走守卫降级）。 */
+{
+  const oldRegs = [];
+  const oldCtx = {
+    effect: (fn) => fn(),
+    locale: mockClientCtx.locale,
+    slots: {
+      inject: (_key, cb) => cb(),
+      register: (options, component) => { oldRegs.push({ options, component }); return () => {}; },
+    },
+  };
+  client.apply(oldCtx);
+  const oldNode = oldRegs.find((r) => r.options.name === 'conversation.chat.node');
+  const oldFace = oldNode?.options?.inject?.('session-old') ?? {};
+  check('旧版没有 ctx.get 时 inject 仍可用', typeof oldFace.fileMentions === 'function');
+  check('旧版没有 ctx.get 时 fileMentions 返回 undefined',
+    oldFace.fileMentions?.({ turn: { status: 'closed' }, seq: 1, openFile: () => {} }) === undefined);
+}
 check('注册失败时不抛出（出厂渲染器保持可用）',
-  /try \{[\s\S]{0,200}ctx\.slots\.register\(\{[\s\S]{0,300}\} catch \(error\)/.test(clientSrc));
+  /try \{[\s\S]{0,200}ctx\.slots\.register\(\{[\s\S]{0,700}\} catch \(error\)/.test(clientSrc));
 check('三个条目组件都是函数',
   typeof styleReg?.component === 'function'
   && typeof settingsReg?.component === 'function'
@@ -487,6 +543,47 @@ const baseProps = (over = {}) => ({
     nodes.some((n) => n.props?.className === 'dst-think') && nodes.some((n) => n.type === 'markdown'));
   const head = nodes.find((n) => n.props?.className === 'dst-think-head');
   check('reasoning 非尾部时不再显示「深度思考中」', !JSON.stringify(head?.children ?? '').includes('深度思考中'));
+}
+
+// (a2b) 0.2.2-rc.1：fileMentions 从 inject 来，插件仍要把它交给 MarkdownText
+{
+  const token = { resolve: () => undefined };
+  const mentionCalls = [];
+  const nodes = flatten(render(React.createElement(nodeReg.component, baseProps({
+    node: {
+      key: 'mentions-1',
+      data: {
+        status: 'settled', turn: 1, step: 1, finalNode: { seq: 9 },
+        blocks: [{ kind: 'text', text: '见 `client.js`' }],
+      },
+      location: { kind: 'turn', turn: { status: 'closed' } },
+    },
+    fileMentions: (owner) => { mentionCalls.push(owner); return token; },
+  }))));
+  check('文件提及：owner 带 closing turn / seq / openFile',
+    mentionCalls.length === 1
+    && mentionCalls[0]?.seq === 9
+    && mentionCalls[0]?.turn?.status === 'closed'
+    && Object.prototype.hasOwnProperty.call(mentionCalls[0], 'openFile'));
+  const md = nodes.find((n) => n.type === 'markdown' && n.props?.text === '见 `client.js`');
+  check('文件提及：解析结果传给 MarkdownText', md?.props?.fileMentions === token);
+  check('文件提及：fileMentions 缺失时正文照常渲染（降级不抛错）', (() => {
+    try {
+      const fallback = flatten(render(React.createElement(nodeReg.component, baseProps({
+        node: {
+          key: 'mentions-2',
+          data: {
+            status: 'settled', turn: 1, step: 1, finalNode: { seq: 10 },
+            blocks: [{ kind: 'text', text: '没有文件提及服务' }],
+          },
+          location: { kind: 'turn', turn: { status: 'closed' } },
+        },
+        fileMentions: undefined,
+      }))));
+      return fallback.some((n) => n.type === 'markdown' && n.props?.text === '没有文件提及服务'
+        && n.props?.fileMentions === undefined);
+    } catch { return false; }
+  })());
 }
 
 // (a3) DSH 0.2.1-rc.5：思考文本的 `<signature>` 剥离

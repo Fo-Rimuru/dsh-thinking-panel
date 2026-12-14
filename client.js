@@ -17,8 +17,10 @@
  *
  * 规格来源（均为出厂源码原文，非推测）：
  *  · owner props：ChatNodeSeat 构造的 { groupPart?, cwd, openFile, openSkill,
- *    inspectCall, forkAt, loadImage, renderMessageImages, fileMentions, turnProcess }
+ *    inspectCall, forkAt, loadImage, fileMentions, turnProcess }
  *    再叠加 { node }（routedOwner = { ...owner, node: routedNode }）。
+ *    DSH 0.2.x 另有 renderMessageImages；0.3.0-rc.1 起该 prop 被删（图片改走
+ *    conversation.chat.message.images slot），见下方「图片块」注释。
  *  · hookContext：ChatNodeSeat 内 useMemo(() => ({ turnData, disclosureReset }))。
  *  · slotInject：含 renderSlot / useDisclosure / useTurnData / usePresentation / t
  *    （证据：出厂 CommandNodeView({ node, renderSlot, t })、
@@ -27,7 +29,7 @@
  *    blocks = { kind: 'text' | 'reasoning' | 'image' | 'tool-call' | 'other', … }。
  *  · 渲染规则（AssistantMarkdown）：groupPart==='reasoning' 只留 reasoning 块；
  *    groupPart==='response' 跳过 reasoning；tool-call 不在本节点渲染（独立节点）；
- *    text → MarkdownText，image → renderMessageImages（连续图片合并成组）。
+ *    text → MarkdownText，image → 出厂图片画廊（连续图片合并成组）。
  *  · 折叠预览的行数上限：对齐官方观感（5 行，另加一点底部余量），见 PREVIEW_LINES。
  */
 
@@ -1061,7 +1063,10 @@ window.__ModuleLoader__.load({
      * assistant-step 渲染器（遮蔽出厂 AssistantNodeView）
      * ================================================================== */
     function DeepSeekAssistantStep(props) {
-      const { node, groupPart, renderMessageImages, fileMentions, turnProcess, useDisclosure, useTurnData } = props;
+      const {
+        node, groupPart, renderMessageImages, renderFactorySlot, loadImage,
+        fileMentions, turnProcess, useDisclosure, useTurnData,
+      } = props;
       /* 自带翻译器优先：注入的 t 属于 chat 命名空间，未必提供给我们这个条目。 */
       const tr = typeof props.pluginT === 'function'
         ? props.pluginT
@@ -1198,15 +1203,35 @@ window.__ModuleLoader__.load({
             group.push(next);
             i += 1;
           }
+          /* 图片画廊的两代入口（都只画图，不抢 slot 归属）：
+           *  · DSH 0.2.x：ChatNodeSeat 直接把 owner prop `renderMessageImages` 递进来。
+           *  · DSH 0.3.x：该 prop 已删除，assistant-step 的图片改由
+           *    `conversation.chat.message.images` slot 渲染。但 0.3 的 slot 是
+           *    「children 声明即授权」，而**出厂 assistant-step 已经声明过这个 key**
+           *    （@deepseek-ai/dsh-client-ui-chat 的 register-node-renderers.ts），
+           *    插件再声明会抛 `slot "…" is already declared`，抢不来授权。
+           *    出厂那个 slot 条目本身只做一件事：转调 root factory
+           *    `conversation.images.content`（ui-attachment 的 MessageImages）。
+           *    而 `renderFactorySlot` 是发给**每个** slot 条目的标准 prop
+           *    （ui-renderer 的 standardKit），不需要任何 children 声明 —— 于是
+           *    插件照抄这一跳，拿到与出厂完全同一个画廊组件。 */
           try {
-            out.push(h(React.Fragment, { key: start },
-              renderMessageImages({
-                images: group.map((b) => ({ attachment: b.attachment })),
-                align: 'start',
-              })));
+            const payload = {
+              images: group.map((b) => ({ attachment: b.attachment })),
+              loadImage,
+              align: 'start',
+            };
+            const gallery = typeof renderMessageImages === 'function'
+              ? renderMessageImages(payload)
+              : (typeof renderFactorySlot === 'function'
+                ? renderFactorySlot('conversation.images.content', payload)
+                : null);
+            if (gallery !== null && gallery !== undefined) {
+              out.push(h(React.Fragment, { key: start }, gallery));
+            }
           } catch (error) {
             /* 静默吞掉过一次：图片整组消失且毫无线索。至少留一行日志。 */
-            try { console.warn('[dsh-thinking-panel] renderMessageImages failed', error); } catch { /* ignore */ }
+            try { console.warn('[dsh-thinking-panel] image gallery failed', error); } catch { /* ignore */ }
           }
           continue;
         }

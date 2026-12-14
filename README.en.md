@@ -298,12 +298,13 @@ DSH validates a plugin's `peerDependencies` and **refuses to install (rolling ba
 match**. Only `@deepseek-ai/dsh` and `@deepseek-ai/dsh-*` are checked, using
 `semver.satisfies(runtimeVersion, range, { includePrerelease: true })`.
 
-The declared range is `>=0.2.0-rc.1`; 0.2.5 was verified on **0.2.2-rc.1** (0.2.4 was verified on
-0.2.1-rc.5; 0.2.3 on 0.2.0-rc.2). It stays backwards compatible with 0.2.0-rc.1 … 0.2.1-rc.5 —
-their models emit no `<signature>` prefix, so stripping is a no-op, and their ChatView still passes
-`fileMentions` through owner props (which wins over the new `inject`). 0.2.5 also declares
-`engines.dsh` (`>=0.2.0-rc.1 <0.3.0-0`) as informational metadata; the gate still reads only
-`peerDependencies`.
+The declared range is `>=0.2.0-rc.1`; 0.2.7 was verified on **0.3.0-rc.2** (0.2.5 was verified on
+0.2.2-rc.1; 0.2.4 on 0.2.1-rc.5; 0.2.3 on 0.2.0-rc.2). It stays backwards compatible with
+0.2.0-rc.1 … 0.2.1-rc.5 — their models emit no `<signature>` prefix, so stripping is a no-op, and
+their ChatView still passes `fileMentions` through owner props (which wins over the new `inject`).
+Since 0.2.7 `engines.dsh` is `>=0.2.0-rc.1 <0.4.0-0`; earlier releases declared `<0.3.0-0`, which
+the DSH 0.3.x compatibility preflight disables outright (since DSH 0.2.2-rc.3 the preflight reads
+`engines.dsh` first and ignores `peerDependencies` once it is declared).
 
 **Known limitation (0.2.2-rc.1):** the new `foldedReplies` setting (default `all`) is read by the
 shipped renderer through `usePresentation`, whose source is a private `presentation` store created

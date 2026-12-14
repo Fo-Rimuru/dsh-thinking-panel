@@ -463,10 +463,12 @@ DSH 在安装插件时会校验插件的 `peerDependencies`，不匹配会**拒�
 | ⚠️ 易踩的坑 | **必须带 prerelease 标记**：`^0.2.0-rc.1` 匹配 `0.2.0-rc.2`（✓），而 `^0.2.0` **不匹配**（✗）—— node-semver 的 prerelease 规则 |
 | 不匹配时 | 提示用 `dsh plugin allow-version`（或插件管理器）授予**精确版本豁免**后重试 |
 
-本插件声明 `@deepseek-ai/dsh-*: >=0.2.0-rc.1`，在 `0.2.0-rc.2`、`0.2.1-rc.5` 与
-`0.2.2-rc.1` 上均判定通过。0.2.4 起额外声明 `engines.dsh: ">=0.2.0-rc.1 <0.3.0-0"` 作为说明性
-元数据；闸门判定仍只看 `peerDependencies`，`engines` 不参与。**0.2.5 向下兼容 0.2.0-rc.1 ~
-0.2.1-rc.5**（`fileMentions` 的 inject 在旧版上被 owner props 覆盖，签名剥离对无前缀文本是幂等）。
+本插件声明 `@deepseek-ai/dsh-*: >=0.2.0-rc.1`，在 `0.2.0-rc.2`、`0.2.1-rc.5`、
+`0.2.2-rc.1` 与 `0.3.0-rc.2` 上均判定通过。`engines.dsh` 自 0.2.7 起为
+`>=0.2.0-rc.1 <0.4.0-0`（0.2.4–0.2.6 的旧声明 `<0.3.0-0` 会被 0.3.x 的兼容性预检整条禁用；
+DSH 0.2.2-rc.3 起预检优先读 `engines.dsh`，声明了它就不再检查 `peerDependencies`）。
+**0.2.7 向下兼容 0.2.0-rc.1 ~ 0.2.1-rc.5**（`fileMentions` 的 inject 在旧版上被 owner props
+覆盖，签名剥离对无前缀文本是幂等），并在 0.3.0-rc.2 实机回归通过。
 
 ### 已知限制：0.2.2-rc.1 的 `foldedReplies`
 

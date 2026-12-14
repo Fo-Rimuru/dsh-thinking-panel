@@ -8,7 +8,8 @@
  *       · text 块渲染成 Markdown
  *       · groupPart 过滤规则与出厂 AssistantMarkdown 一致
  *       · tool-call 块被跳过（它是独立节点）
- *       · 图片块走 renderMessageImages 且连续图片合并成一组
+ *       · 图片块走出厂图片画廊（0.2 用 renderMessageImages，0.3 用
+ *         renderFactorySlot('conversation.images.content')）且连续图片合并成一组
  *       · ui-primitives 取不到时降级为纯文本，不抛错
  *  3. 规格交叉比对：把组件里实现的规则回查出厂源码，确认不是臆造。
  *
@@ -16,11 +17,23 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pkgDir = path.resolve(here, '..');
+
+/**
+ * 自检必须与开发机上的真实设置隔离。
+ *
+ * `index.js` 的 mode **不是**只看 cordis.patch.yml：用户在设置页改过之后，
+ * `%DSH_HOME%/plugin-data/dsh-thinking-panel/settings.json` 里的值是权威的
+ * （否则「改配置」和「改设置」会互相覆盖）。不隔离时，本机只要存过
+ * `mode=auto`，下面 zh / en / off 三组断言就会全部对着存下来的 auto 做，
+ * 报出 4 条与代码无关的假失败。作者 CI 上没有该文件，所以一直没暴露。
+ */
+process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-thinking-panel-verify-'));
 
 /**
  * DSH 出厂源码目录 —— **可选**。
@@ -494,6 +507,8 @@ const flatten = (n, out = []) => {
 };
 
 const imageCalls = [];
+const factoryImageCalls = [];
+const mockLoadImage = (attachment) => `blob:${attachment?.id ?? 'x'}`;
 const baseProps = (over = {}) => ({
   node: {
     key: 'assistant-step:1:1',
@@ -508,6 +523,12 @@ const baseProps = (over = {}) => ({
   },
   groupPart: undefined,
   renderMessageImages: (owner) => { imageCalls.push(owner); return React.createElement('images', owner); },
+  /* DSH 0.3：renderMessageImages 已删，图片改走出厂 root factory。 */
+  renderFactorySlot: (name, input) => {
+    factoryImageCalls.push({ name, input });
+    return React.createElement('images', input);
+  },
+  loadImage: mockLoadImage,
   fileMentions: () => undefined,
   turnProcess: undefined,
   useDisclosure: () => ({ expanded: false, toggle: () => {} }),
@@ -732,9 +753,57 @@ const baseProps = (over = {}) => ({
     },
   }))));
   check('tool-call 块不在本节点渲染', !JSON.stringify(nodes).includes('c1'));
-  check('图片块调用 renderMessageImages', imageCalls.length === 1, `calls=${imageCalls.length}`);
+  check('图片块调用 renderMessageImages（0.2 代）', imageCalls.length === 1, `calls=${imageCalls.length}`);
   check('连续图片合并为一组（2 张）', imageCalls[0]?.images?.length === 2, JSON.stringify(imageCalls[0]?.images));
   check('图片组 align=start', imageCalls[0]?.align === 'start');
+  check('图片组透传 loadImage', imageCalls[0]?.loadImage === mockLoadImage);
+}
+
+/* (d2) DSH 0.3：没有 renderMessageImages，改调 root factory（出厂同一条跳转） */
+{
+  imageCalls.length = 0;
+  factoryImageCalls.length = 0;
+  const nodes = flatten(render(React.createElement(nodeReg.component, baseProps({
+    renderMessageImages: undefined,
+    node: {
+      key: 'k2-03',
+      data: {
+        status: 'ok', turn: 2, step: 1,
+        blocks: [
+          { kind: 'image', attachment: { id: 'a' } },
+          { kind: 'image', attachment: { id: 'b' } },
+        ],
+      },
+      location: { kind: 'step', turn: { status: 'open' } },
+    },
+  }))));
+  check('0.3：不再依赖 renderMessageImages', imageCalls.length === 0);
+  check('0.3：走 renderFactorySlot 的 conversation.images.content 且只调一次',
+    factoryImageCalls.length === 1 && factoryImageCalls[0]?.name === 'conversation.images.content',
+    JSON.stringify(factoryImageCalls.map((c) => c.name)));
+  check('0.3：连续图片仍合并为一组（2 张）', factoryImageCalls[0]?.input?.images?.length === 2,
+    JSON.stringify(factoryImageCalls[0]?.input?.images));
+  check('0.3：图片组 align=start 且透传 loadImage',
+    factoryImageCalls[0]?.input?.align === 'start' && factoryImageCalls[0]?.input?.loadImage === mockLoadImage);
+  check('0.3：factory 渲染结果被挂进输出树', nodes.some((n) => n.type === 'images'));
+}
+
+/* (d3) 两代都没有：不抛错、不影响正文（图片静默缺省，但留一行日志） */
+{
+  let threw = false;
+  try {
+    const nodes = flatten(render(React.createElement(nodeReg.component, baseProps({
+      renderMessageImages: undefined,
+      renderFactorySlot: undefined,
+      node: {
+        key: 'k2-none',
+        data: { status: 'ok', turn: 2, step: 1, blocks: [{ kind: 'image', attachment: { id: 'a' } }, { kind: 'text', text: '正文照常' }] },
+        location: { kind: 'step', turn: { status: 'open' } },
+      },
+    }))));
+    check('无图片通道时正文照常渲染', nodes.some((n) => n.type === 'markdown' && n.props?.text === '正文照常'));
+  } catch { threw = true; }
+  check('无图片通道时不抛错', !threw);
 }
 
 // (e) 思考结束：标题变「已思考」
@@ -978,7 +1047,10 @@ check('负边距只在插件自己的正文容器里补偿（不再全局）',
   /\.dst-body>\[data-turn-process-inline\]\[hidden\]\{margin-bottom:-16px\}/.test(clientSrc));
 check('未知块传的是包装体里的真实载荷', /const payload = block\.block !== undefined \? block\.block : block;/.test(clientSrc));
 check('错误边界失败后可复位', /componentDidUpdate\(prevProps\)/.test(clientSrc));
-check('图片失败至少留一行日志', /renderMessageImages failed/.test(clientSrc));
+check('图片失败至少留一行日志', /image gallery failed/.test(clientSrc));
+check('图片双通道：先认 0.2 的 renderMessageImages，再退回 0.3 的 root factory',
+  /typeof renderMessageImages === 'function'/.test(clientSrc)
+  && /renderFactorySlot\('conversation\.images\.content', payload\)/.test(clientSrc));
 check('本地图片走鉴权文件路由', /api\/file\?path=/.test(clientSrc) && /function localPathMediaUrl/.test(clientSrc));
 check('fileMentions 补上了 tail 守卫', /useTurnData\('turn-tail'\)/.test(clientSrc));
 check('不再条件调用 hook（改成条件渲染包装组件）',
@@ -1178,9 +1250,14 @@ spec('出厂确有 assistant-step 定义', !!uiChat && uiChat.includes('"assista
 spec('出厂确有 groupPart=reasoning 过滤规则', !!uiChat && /groupPart === "reasoning" && block\.kind !== "reasoning"/.test(uiChat));
 spec('出厂确有 groupPart=response 过滤规则', !!uiChat && /groupPart === "response" && block\.kind === "reasoning"/.test(uiChat));
 spec('出厂确实跳过 tool-call 块', !!uiChat && /case "tool-call": break;/.test(uiChat));
-spec('出厂图片块走 renderMessageImages', !!uiChat && /renderMessageImages\(\{\s*images:/.test(uiChat));
-spec('出厂 owner props 含 turnProcess/fileMentions/renderMessageImages', !!uiChat
-  && /renderMessageImages,/.test(uiChat) && /fileMentions,/.test(uiChat) && /turnProcess/.test(uiChat));
+spec('出厂图片块走 renderMessageImages（0.2）或 root factory（0.3）', !!uiChat && (
+  /renderMessageImages\(\{\s*images:/.test(uiChat)
+  || /renderFactorySlot\("conversation\.images\.content",\s*\{\s*images:/.test(uiChat)
+));
+spec('出厂 owner props 含 fileMentions/turnProcess（0.2 另有 renderMessageImages）', !!uiChat
+  && /fileMentions,/.test(uiChat) && /turnProcess/.test(uiChat));
+spec('出厂 assistant-step 要么自带图片 prop（0.2），要么声明 message.images children（0.3）', !!uiChat
+  && (/renderMessageImages,/.test(uiChat) || /"conversation\.chat\.message\.images"/.test(uiChat)));
 spec('出厂 hookContext = { turnData, disclosureReset }', !!uiChat
   && /hookContext = \(0, react\.useMemo\)\(\(\) => \(\{\s*turnData,\s*disclosureReset\s*\}\),/.test(uiChat));
 specCatalog('出厂 keyed 槽语义：重复 key 会替换占位者', !!catalog

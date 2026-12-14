@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.2.7 — 2026-12-15
+
+**适配 DSH 0.3.0-rc.2：图片块改走 root factory；engines 放宽到 `<0.4.0-0`；向下兼容 0.2.x。**
+
+DSH 0.3.0-rc.1 从 `ChatNodeOwnerProps` 删掉了 `renderMessageImages`，把 assistant 消息里的
+图片改由 `conversation.chat.message.images` 槽渲染（@deepseek-ai/dsh-client-ui-chat 的
+`register-node-renderers.ts`）。插件在自己的 assistant-step 渲染器里原本只认那个 owner prop，
+且有 `try { … } catch { … }` 兜底，所以在 0.3 上**不报错、自检也全绿**，只是图片整组静默消失。
+
+- `client.js` 图片块改成双通道：先认 0.2 的 `renderMessageImages`，没有就调
+  `renderFactorySlot('conversation.images.content', { images, loadImage, align: 'start' })`
+- 为什么不是「插件也声明这个 children」：0.3 的槽是**children 声明即授权**，同一个 key 全局只能被
+  声明一次（ui-slots 的 `register` 会抛 `slot "…" is already declared`），而出厂 assistant-step
+  已经声明过它 —— 插件抢不到，抢了会让整个槽注册失败
+- 改走 factory 是出厂自己那条路：出厂那个 `conversation.chat.message.images` 条目本身就只是
+  `renderFactorySlot('conversation.images.content', …)` 的一跳；而 `renderFactorySlot` 是发给
+  **每个**槽条目的标准 prop（ui-renderer 的 `standardKit`），不做 children 授权检查
+- 图片组新增 `loadImage` 透传；失败日志从 `renderMessageImages failed` 改为
+  `image gallery failed`（两代通用）
+- `package.json`：`engines.dsh` 由 `>=0.2.0-rc.1 <0.3.0-0` 放宽为 `>=0.2.0-rc.1 <0.4.0-0`。
+  0.3 的 Node 侧 API（`ctx.inject` 可选语义、`chatFileMentions`、设置页注册）插件早在 0.2.5
+  就按运行时契约写好了，这次没有结构变更
+- `tools/verify.mjs`：新增 0.3 形的组件用例（只有 `renderFactorySlot`、没有
+  `renderMessageImages`）、两代都没有时不抛错、`loadImage` 透传、「先认 0.2 再退 0.3」的源码断言；
+  规格交叉比对同时接受 0.2 与 0.3 的出厂写法
+- `tools/verify.mjs`：**自检改成与开发机设置隔离**（把 `DSH_HOME` 指到临时目录）。
+  Host 半部的 mode 以 `%DSH_HOME%/plugin-data/dsh-thinking-panel/settings.json` 为准，
+  本机存过 `mode=auto` 时 zh / en / off 三组断言会全部对着存下来的值跑，报 4 条与代码无关的假失败
+
+验证：`node tools/verify.mjs` → 275 passed / 0 failed / 24 skipped（0.2.6 基线 271/0/23；
+新增断言来自 0.3 图片通道与双代兜底）。隔离实例（DSH_HOME=独立目录，端口 19390，
+DSH 0.3.0-rc.2）实测：插件正常激活、思考面板正常渲染（标题/耗时/复制/折叠）、
+含图片的历史消息组图正常显示、控制台无插件相关报错。
+
 ## 0.2.6 — 2026-11-07
 
 **设置页不再内嵌整篇 README。**

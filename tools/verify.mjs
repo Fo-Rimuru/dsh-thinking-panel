@@ -607,8 +607,20 @@ const baseProps = (over = {}) => ({
       ...node,
     },
   }))));
-  /** 思考面板里那段 Markdown 拿到的文本。 */
-  const panelText = (nodes) => nodes.find((n) => n.type === 'markdown' && n.props?.variant === 'compact')?.props?.text;
+  /**
+   * 思考面板拿到的文本。issue #2 之后分两条路：运行中/展开态是 Markdown 预览
+   * （variant 'compact'）；折叠且静态态是轻量纯文本快照（staticPreviewText 的产物）。
+   */
+  const panelText = (nodes) => {
+    const md = nodes.find((n) => n.type === 'markdown' && n.props?.variant === 'compact');
+    if (md) return md.props.text;
+    const pv = nodes.find((n) => typeof n.props?.className === 'string'
+      && n.props.className.startsWith('dst-think-preview'));
+    const ch = pv?.children;
+    if (typeof ch === 'string') return ch;
+    if (Array.isArray(ch) && ch.every((x) => typeof x === 'string')) return ch.join('');
+    return undefined;
+  };
 
   const shown = [
     ['普通文本原样', '第一步：确认官方实现。', '第一步：确认官方实现。'],
@@ -619,10 +631,11 @@ const baseProps = (over = {}) => ({
     ['空串 → 空串', '', ''],
   ];
   for (const [name, input, expected] of shown) {
-    const md = renderReasoning(input).filter((n) => n.type === 'markdown');
-    check(`签名剥离：${name}`, panelText(md) === expected, `got ${JSON.stringify(panelText(md))}`);
+    const all = renderReasoning(input);
+    const md = all.filter((n) => n.type === 'markdown');
+    check(`签名剥离：${name}`, panelText(all) === expected, `got ${JSON.stringify(panelText(all))}`);
     check(`签名剥离：${name}（面板里不残留 signature 标签）`,
-      !JSON.stringify(md).includes('<signature>'));
+      !JSON.stringify(all).includes('<signature>'));
   }
 
   const hidden = [
@@ -840,6 +853,92 @@ const baseProps = (over = {}) => ({
   check('跟随 effect 不再跳过展开态（回归：曾写成 `|| expanded`）',
     !/if \(el === null \|\| expanded\) return;/.test(clientSrc));
   check('展开态与折叠态共用同一个滚动 ref', /ref: scrollRef,          \/\/ ★ 与折叠态共用/.test(clientSrc));
+}
+
+// (i2) issue #2 性能：折叠且静态的面板用轻量预览、跳过同步布局测量
+{
+  /** 快照容器的文本内容（mock 里单个字符串 child 会被包成数组）。 */
+  const previewText = (pv) => {
+    const ch = pv?.children;
+    if (typeof ch === 'string') return ch;
+    if (Array.isArray(ch)) return ch.filter((x) => typeof x === 'string').join('');
+    return '';
+  };
+  /** 假滚动元素 + 布局读取计数：静态折叠面板应当一次都不读。 */
+  const counting = () => {
+    const el = makeFakeElement();
+    const counts = { scrollHeight: 0, clientHeight: 0, scrollTopWrite: 0 };
+    let sh = 1000; let ch = 100; let st = 0;
+    Object.defineProperty(el, 'scrollHeight', { get() { counts.scrollHeight += 1; return sh; }, set(v) { sh = v; } });
+    Object.defineProperty(el, 'clientHeight', { get() { counts.clientHeight += 1; return ch; }, set(v) { ch = v; } });
+    Object.defineProperty(el, 'scrollTop', { get() { return st; }, set(v) { st = v; counts.scrollTopWrite += 1; } });
+    return { el, counts };
+  };
+  const settledNode = (key, text) => ({
+    key,
+    data: { status: 'ok', turn: 7, step: 1, blocks: [{ kind: 'reasoning', text }] },
+    location: { kind: 'step', turn: { status: 'open' } },
+  });
+
+  // 折叠且静态：零布局读取 + 轻量纯文本快照
+  {
+    const { el, counts } = counting();
+    fakeRoot = el;
+    const nodes = flatten(render(React.createElement(nodeReg.component, baseProps({
+      node: settledNode('perf-static', '第一步：确认官方实现。\n第二步：评估可行性。'),
+    }))));
+    fakeRoot = null;
+    check('折叠且静态：不再创建完整 Markdown 预览树（issue #2）',
+      !nodes.some((n) => n.type === 'markdown' && n.props?.variant === 'compact'));
+    const pv = nodes.find((n) => n.props?.className === 'dst-think-preview dst-think-preview-static');
+    check('折叠且静态：预览容器换成轻量纯文本', !!pv);
+    check('折叠且静态：纯文本预览包含推理正文',
+      previewText(pv).includes('确认官方实现'), previewText(pv));
+    check('折叠且静态：零同步布局读取（scrollHeight/clientHeight）',
+      counts.scrollHeight === 0 && counts.clientHeight === 0, JSON.stringify(counts));
+    check('折叠且静态：不再程序化贴底（无 scrollTop 写入）',
+      counts.scrollTopWrite === 0, `writes=${counts.scrollTopWrite}`);
+  }
+  // 对照组：运行中面板的测量/跟随路径仍然在
+  {
+    const { el, counts } = counting();
+    fakeRoot = el;
+    render(React.createElement(nodeReg.component, baseProps({
+      node: {
+        key: 'perf-running',
+        data: { status: 'running', turn: 7, step: 1, blocks: [{ kind: 'reasoning', text: '正在想……' }] },
+        location: { kind: 'step', turn: { status: 'open' } },
+      },
+    })));
+    fakeRoot = null;
+    check('运行中：跟随与测量路径仍在读布局（对照组）',
+      counts.scrollHeight > 0 || counts.scrollTopWrite > 0, JSON.stringify(counts));
+  }
+  // 展开态：完整 Markdown 照旧回来
+  {
+    const nodes = flatten(render(React.createElement(nodeReg.component, baseProps({
+      useDisclosure: () => ({ expanded: true, toggle: () => {} }),
+      node: settledNode('perf-expanded', '推理内容'),
+    }))));
+    check('展开态：完整 Markdown 预览照旧渲染',
+      nodes.some((n) => n.type === 'markdown' && n.props?.variant === 'compact' && n.props?.text === '推理内容'));
+  }
+  // 超长快照截断到尾部
+  {
+    const nodes = flatten(render(React.createElement(nodeReg.component, baseProps({
+      node: settledNode('perf-long', '一行推理内容。'.repeat(300)),
+    }))));
+    const pv = nodes.find((n) => n.props?.className === 'dst-think-preview dst-think-preview-static');
+    const s = previewText(pv);
+    check('折叠且静态：超长快照截断保留尾部（上限 800 字符 + 省略号）',
+      s.startsWith('…') && s.length <= 801, `len=${s.length}`);
+  }
+  check('issue #2：折叠且静态跳过同步测量与贴底',
+    /if \(staticCollapsed\) return;/.test(clientSrc)
+    && /if \(staticCollapsed\) return undefined;/.test(clientSrc));
+  check('issue #2：测量走共享 rAF 合并队列（不再每块面板单独同步重排）',
+    /function scheduleMeasure\(fn\)/.test(clientSrc) && /requestAnimationFrame\(run\)/.test(clientSrc));
+  check('issue #2：轻量纯文本快照函数存在', /function staticPreviewText\(raw\)/.test(clientSrc));
 }
 
 // (j2) 静态回归：耗时改为读出厂 timing，不再自己记账

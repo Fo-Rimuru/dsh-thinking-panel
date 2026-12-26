@@ -121,6 +121,63 @@ window.__ModuleLoader__.load({
      *   'top'  —— 钉在开头（官方 StreamingSmoothScrollEffect 的字面行为）
      */
     const FOLLOW = 'tail';
+    /**
+     * 「折叠且静态」轻量预览的字符上限（issue #2 性能修复）。
+     * 5 行预览窗本来就只有几百字，留一点余量避免快照被 CSS 高度裁得太早；
+     * 超限后保留**尾部**（与既有的「贴最新内容」观感一致），头部补省略号。
+     */
+    const STATIC_PREVIEW_CHARS = 800;
+
+    /**
+     * issue #2 性能修复：折叠且静态态的轻量纯文本快照。
+     *
+     * 折叠态早先为每个已完成的思考块跑完整 `MarkdownText`、再靠 CSS max-height 裁剪 ——
+     * 长会话（实测 88 块）切回会话时是一次约 4.5s 的 RecalcStyle 长任务。这里只做
+     * **轻量**剥离（代码围栏/行内代码/标题/强调/链接语法），不做完整 Markdown 解析；
+     * 用户点开时仍由原始 `MarkdownText` 渲染全文（见 ThinkingPanel 的 inner）。
+     */
+    function staticPreviewText(raw) {
+      let s = String(raw ?? '');
+      s = s.replace(/```[^\n]*\n[\s\S]*?```/g, ' ');
+      s = s.replace(/```[^\n]*/g, ' ');
+      s = s.replace(/`([^`\n]+)`/g, '$1');
+      s = s.replace(/^ {0,3}#{1,6}[ \t]+/gm, '');
+      s = s.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1');
+      s = s.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
+      s = s.replace(/\*\*\*([^*\n]+)\*\*\*/g, '$1');
+      s = s.replace(/(\*\*|__)([^_\n]+?)\1/g, '$2');
+      s = s.replace(/(\*|_)([^_*\n]+?)\1/g, '$2');
+      s = s.replace(/~~([^~\n]+?)~~/g, '$1');
+      s = s.replace(/\n{3,}/g, '\n\n');
+      s = s.replace(/[ \t]+$/gm, '');
+      if (s.length > STATIC_PREVIEW_CHARS) s = '…' + s.slice(s.length - STATIC_PREVIEW_CHARS);
+      return s;
+    }
+
+    /**
+     * issue #2：跨面板合并测量回调的共享 rAF 队列。
+     *
+     * 早先每个面板在 layout effect 里同步读 scrollHeight/clientHeight，几十块面板挂载时
+     * 连锁强制重排（实测 49 块面板的热点函数 1222ms）。合并后同一帧内所有面板一起测量，
+     * 同步布局只做一次。返回取消函数，供 effect 清理。
+     */
+    let measureScheduled = false;
+    const measureQueue = new Set();
+    function scheduleMeasure(fn) {
+      measureQueue.add(fn);
+      if (measureScheduled) return () => { measureQueue.delete(fn); };
+      measureScheduled = true;
+      const run = () => {
+        measureScheduled = false;
+        const queued = Array.from(measureQueue);
+        measureQueue.clear();
+        for (const f of queued) { try { f(); } catch { /* 单块失败不连坐 */ } }
+      };
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+      else if (typeof setTimeout === 'function') setTimeout(run, 16);
+      else run();
+      return () => { measureQueue.delete(fn); };
+    }
 
     const zh = {
       'settings.title': '深度思考面板',
@@ -284,8 +341,11 @@ window.__ModuleLoader__.load({
   font:var(--dsw-font-markdown-small);
   -webkit-mask-image:linear-gradient(180deg,#000 calc(100% - 18px),transparent 100%);
   mask-image:linear-gradient(180deg,#000 calc(100% - 18px),transparent 100%)}
-.dst-think-preview[data-noscroll]{-webkit-mask-image:none;mask-image:none}
-.dst-think-preview p,.dst-think-preview ul,.dst-think-preview ol,.dst-think-preview blockquote{margin:4px 0}
+    .dst-think-preview[data-noscroll]{-webkit-mask-image:none;mask-image:none}
+    /* issue #2 性能修复：折叠且静态态用轻量纯文本快照（staticPreviewText）。
+       容器复用 .dst-think-preview 的高度上限与可滚动性，只把排版换成纯文本。 */
+    .dst-think-preview-static{white-space:pre-wrap;overflow-wrap:anywhere}
+    .dst-think-preview p,.dst-think-preview ul,.dst-think-preview ol,.dst-think-preview blockquote{margin:4px 0}
 /* 展开态：同样给一个自带滚动条的高度受限容器，否则长推理只能靠整页滚动、
    面板里没有可拖动的滚动条（用户实测反馈）。上限取 BODY_MAX，可调。 */
 .dst-think-body{margin-top:4px;color:var(--dsw-alias-label-secondary);
@@ -800,6 +860,12 @@ window.__ModuleLoader__.load({
     function ThinkingPanel(props) {
       const { text, running, stopped, expanded, toggle, t } = props;
       const tr = typeof t === 'function' ? t : IDENTITY_T;
+      /**
+       * issue #2：「折叠且静态」—— 思考已结束且未展开。这类面板的内容不再变化：
+       * 预览改用轻量纯文本快照（staticPreviewText），并跳过全部同步布局测量。
+       * 用户点开（expanded）或这一轮重新 running 时，下面所有守卫自动失效。
+       */
+      const staticCollapsed = !running && !expanded;
       /** 复制思考正文。`navigator.clipboard` 在非安全上下文里可能没有 → 静默降级。 */
       const [copied, setCopied] = React.useState(false);
       const copy = React.useCallback(() => {
@@ -903,6 +969,9 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const el = scrollRef.current;
         if (el === null) return;
+        /* issue #2：折叠且静态的面板不贴底 —— 预览是快照，这里读 scrollHeight
+         * 等于在挂载时为每块面板强制一次同步布局（88 块 ≈ 数秒 RecalcStyle）。 */
+        if (staticCollapsed) return;
         if (FOLLOW === 'top') {
           if (!running && !stick.current) return;
           markProgrammatic();
@@ -941,15 +1010,23 @@ window.__ModuleLoader__.load({
         setCanScroll(gap > 1);
         setAtBottom(gap < 24);
       };
-      useLayout(() => { updateCanScrollRef.current(); }, [text, expanded, running]);
+      /* issue #2：测量从「每块面板 layout 阶段同步读」改为共享 rAF 合并队列；
+       * 折叠且静态的面板完全不测量（canScroll 保持初值，预览容器带 data-noscroll 去蒙版）。 */
       React.useEffect(() => {
+        if (staticCollapsed) return undefined;
+        return scheduleMeasure(updateCanScrollRef);
+      }, [text, expanded, running, staticCollapsed]);
+      React.useEffect(() => {
+        /* issue #2：折叠且静态的面板不建观察器 —— 快照内容不变，首次通知的回调
+         * 同样要为每块面板强制一次布局。 */
+        if (staticCollapsed) return undefined;
         if (typeof ResizeObserver === 'undefined') return undefined;
         const el = scrollRef.current;
         if (el === null) return undefined;
         const ro = new ResizeObserver(() => updateCanScrollRef.current());
         ro.observe(el);
         return () => ro.disconnect();
-      }, []);
+      }, [staticCollapsed]);
 
       /**
        * 思考中也要显示已用时间。
@@ -1011,9 +1088,13 @@ window.__ModuleLoader__.load({
         h('span', { className: 'dst-think-chevron', key: 'chev', 'aria-hidden': true }, '›'),
       ]);
 
-      const inner = MarkdownText
-        ? h(MarkdownText, { text, streaming: running, variant: 'compact', labels: props.labels })
-        : h('div', { className: 'dst-plain-reasoning' }, text);
+      /* issue #2：折叠且静态 → 轻量纯文本快照；运行中/展开仍走完整 MarkdownText；
+       * primitives 缺失时沿用 .dst-plain-reasoning 降级（本身就是纯文本）。 */
+      const inner = staticCollapsed && MarkdownText
+        ? staticPreviewText(text)
+        : MarkdownText
+          ? h(MarkdownText, { text, streaming: running, variant: 'compact', labels: props.labels })
+          : h('div', { className: 'dst-plain-reasoning' }, text);
 
       const body = expanded
         ? h('div', {
@@ -1023,10 +1104,12 @@ window.__ModuleLoader__.load({
           onScroll: handleScroll,
         }, inner)
         : h('div', {
-          className: 'dst-think-preview',
+          className: staticCollapsed
+            ? 'dst-think-preview dst-think-preview-static'
+            : 'dst-think-preview',
           key: 'preview',
           ref: scrollRef,
-          'data-noscroll': canScroll ? undefined : true,
+          'data-noscroll': staticCollapsed || !canScroll ? true : undefined,
           onScroll: handleScroll,
         }, inner);
 

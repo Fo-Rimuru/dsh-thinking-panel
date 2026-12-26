@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.8 — 2026-12-27
+
+**性能：思考块很多的长会话切回不再卡顿（[issue #2](https://github.com/Fo-Rimuru/dsh-thinking-panel/issues/2)）。**
+
+长会话（实测 88 个默认折叠的思考块）切到别的会话再切回，主线程被阻塞约 4.5–4.6 秒，
+其中 `RecalcStyle` 约 4.3 秒：折叠态仍为每个已完成思考块跑完整 `MarkdownText` 预览，
+并在 layout effect 与 ResizeObserver 首次通知里同步读 `scrollHeight` / `clientHeight`，
+几十上百个面板挂载时这些同步样式/布局工作叠加成长任务。
+
+- 折叠且静态（`!running && !expanded`）的思考块只渲染轻量纯文本快照
+  （`staticPreviewText`：剥离代码围栏/行内代码/标题/强调/链接语法，超 800 字符保留尾部）；
+  用户点开时仍由原始 `MarkdownText` 渲染全文，`running` 中的实时预览逻辑保持原样
+- 折叠且静态的面板跳过全部同步布局测量：挂载不贴底、不进测量队列、不建 ResizeObserver；
+  展开或恢复运行后各守卫自动失效，滚动与「回到底部」在展开态照常可用
+- 其余面板（运行中 / 展开）的测量改为共享 `requestAnimationFrame` 合并队列
+  （`scheduleMeasure`），同一帧同步布局只做一次
+- 实测：切回长会话 4.55s → 0.39s（issue #2 作者的同机 A/B）；独立复现（49 个面板，
+  DSH NEXT 2.0.29-next）long task 1175ms → 178ms（issue #2 评论的二级 A/B）
+- 自检新增 11 条 issue #2 断言（轻量快照、零布局读取、超长截断、运行中对照组、
+  展开态回归、三处接线静态回归）
+
 ## 0.2.7 — 2026-12-15
 
 **适配 DSH 0.3.0-rc.2：放宽兼容声明，实机回归通过。**
